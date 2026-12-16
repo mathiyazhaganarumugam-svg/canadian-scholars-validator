@@ -1,0 +1,6 @@
+streamlit
+python-docx
+pandas
+openpyxl
+beautifulsoup4
+psycopg2-binary
