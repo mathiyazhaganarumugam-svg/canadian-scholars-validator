@@ -478,17 +478,15 @@ init_db()
 if "user" not in st.session_state:
     st.session_state.user = None
 
-# Restore login session on browser refresh via query param token
 if st.session_state.user is None and "session" in st.query_params:
     restored_user = get_user_by_token(st.query_params["session"])
     if restored_user:
         st.session_state.user = restored_user
 
-# Persistent storage for uploaded files & last validation results across reruns
 if "saved_docx" not in st.session_state:
-    st.session_state.saved_docx = None  # {"name": str, "bytes": bytes}
+    st.session_state.saved_docx = None
 if "saved_zips" not in st.session_state:
-    st.session_state.saved_zips = []    # [{"name": str, "bytes": bytes}, ...]
+    st.session_state.saved_zips = []
 if "last_qc_result" not in st.session_state:
     st.session_state.last_qc_result = None
 
@@ -518,7 +516,6 @@ if st.session_state.user is None:
     st.markdown("""
         <style>
         header[data-testid="stHeader"], footer { visibility: hidden; height: 0px; }
-        /* Hide "Press Enter to submit form" text completely */
         div[data-testid="InputInstructions"] { display: none !important; }
         .stApp {
             background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 55%, #0F172A 100%);
@@ -602,14 +599,15 @@ st.markdown("""
     .stApp { background-color: #E2E8F0; }
     .block-container { padding-top: 1.4rem !important; max-width: 1280px; }
     
-    /* Top QC Header Banner */
+    /* Centered Top QC Header Banner */
     .qc-banner {
-        background: linear-gradient(90deg, #0F172A 0%, #1E3A8A 100%);
+        background: linear-gradient(90deg, #0F172A 0%, #1E3A8A 50%, #0F172A 100%);
         padding: 18px 26px;
         border-radius: 12px;
         color: white;
         box-shadow: 0 4px 12px rgba(15, 23, 42, 0.15);
         margin-bottom: 14px;
+        text-align: center;
     }
     .qc-banner h1 {
         margin: 0;
@@ -618,7 +616,7 @@ st.markdown("""
         color: #FFFFFF;
     }
     .qc-banner p {
-        margin: 4px 0 0 0;
+        margin: 6px 0 0 0;
         font-size: 13px;
         color: #CBD5E1;
     }
@@ -659,7 +657,6 @@ st.markdown("""
         border: 1px solid #CBD5E1;
         box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
     }
-    /* Crisp dark labels for file uploaders */
     section[data-testid="stFileUploader"] label p {
         color: #0F172A !important;
         font-weight: 700 !important;
@@ -744,19 +741,24 @@ with tab_val:
             st.info(f"Loaded DOCX: **{st.session_state.saved_docx['name']}**")
 
     with col2:
-        zip_files = st.file_uploader("2. Upload Chapter ZIP Files (Select 1 or all 20 .zip files)", type=["zip"], accept_multiple_files=True)
+        zip_files = st.file_uploader("2. Upload Chapter ZIP Files (Select 1 or more .zip files)", type=["zip"], accept_multiple_files=True)
         if zip_files:
             st.session_state.saved_zips = [{"name": z.name, "bytes": z.getvalue()} for z in zip_files]
         elif st.session_state.saved_zips:
             st.info(f"Loaded ZIPs: **{len(st.session_state.saved_zips)} file(s)** ({', '.join([z['name'] for z in st.session_state.saved_zips[:3]])}{'...' if len(st.session_state.saved_zips)>3 else ''})")
 
-    btn_col1, btn_col2, _ = st.columns([1.4, 1.1, 3.5])
-    with btn_col1:
-        st.markdown('<div class="run-qc-btn">', unsafe_allow_html=True)
-        run_clicked = st.button("▶ Run Automated QC Check")
-        st.markdown('</div>', unsafe_allow_html=True)
-    with btn_col2:
-        if st.session_state.saved_docx or st.session_state.saved_zips:
+    # Show "Run Automated QC Check" button ONLY after both input DOCX and output ZIPs are loaded
+    run_clicked = False
+    has_both_files = (st.session_state.saved_docx is not None) and (len(st.session_state.saved_zips) > 0)
+
+    if has_both_files or st.session_state.saved_docx is not None or len(st.session_state.saved_zips) > 0:
+        btn_col1, btn_col2, _ = st.columns([1.4, 1.1, 3.5])
+        with btn_col1:
+            if has_both_files:
+                st.markdown('<div class="run-qc-btn">', unsafe_allow_html=True)
+                run_clicked = st.button("▶ Run Automated QC Check")
+                st.markdown('</div>', unsafe_allow_html=True)
+        with btn_col2:
             if st.button("🗑️ Clear Files"):
                 st.session_state.saved_docx = None
                 st.session_state.saved_zips = []
@@ -767,79 +769,76 @@ with tab_val:
         active_docx = st.session_state.saved_docx
         active_zips = st.session_state.saved_zips
 
-        if not active_docx or not active_zips:
-            st.error("Please upload both the Input .docx file and at least one Chapter .zip file.")
-        else:
-            with st.spinner("Executing QTI XML structural & content validation..."):
-                docx_data = parse_docx(active_docx["bytes"])
-                report_rows, summary_rows = [], []
+        with st.spinner("Executing QTI XML structural & content validation..."):
+            docx_data = parse_docx(active_docx["bytes"])
+            report_rows, summary_rows = [], []
 
-                for z_item in sorted(active_zips, key=lambda x: x["name"]):
-                    z_name = z_item["name"]
-                    chap_match = re.search(r'(\d+)', z_name)
-                    chap_key = f"Chapter {int(chap_match.group(1))}" if chap_match else z_name
+            for z_item in sorted(active_zips, key=lambda x: x["name"]):
+                z_name = z_item["name"]
+                chap_match = re.search(r'(\d+)', z_name)
+                chap_key = f"Chapter {int(chap_match.group(1))}" if chap_match else z_name
 
-                    in_questions = docx_data.get(chap_key, [])
-                    out_questions = parse_chapter_zip(z_item["bytes"])
-                    issues_count = 0
-                    max_len = max(len(in_questions), len(out_questions))
+                in_questions = docx_data.get(chap_key, [])
+                out_questions = parse_chapter_zip(z_item["bytes"])
+                issues_count = 0
+                max_len = max(len(in_questions), len(out_questions))
 
-                    for idx in range(max_len):
-                        q_num = idx + 1
-                        if idx >= len(in_questions):
+                for idx in range(max_len):
+                    q_num = idx + 1
+                    if idx >= len(in_questions):
+                        issues_count += 1
+                        report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": q_num, "XML Item ID": out_questions[idx]['item_id'], "Check Type": "Question Count", "Input (DOCX)": "MISSING", "Output (XML)": out_questions[idx]['question'], "Issue / Reason": "Extra question in XML"})
+                        continue
+                    if idx >= len(out_questions):
+                        issues_count += 1
+                        report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": q_num, "XML Item ID": "MISSING", "Check Type": "Question Count", "Input (DOCX)": in_questions[idx]['question'], "Output (XML)": "MISSING", "Issue / Reason": "Missing question in XML"})
+                        continue
+
+                    in_q, out_q = in_questions[idx], out_questions[idx]
+
+                    for inp_issue in in_q.get('input_issues', []):
+                        issues_count += 1
+                        report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": "0. Input DOCX Discrepancy", "Input (DOCX)": f"Q: {in_q['question']} | Ans: {in_q['correct_answer'] or 'None'}", "Output (XML)": f"Ans in XML: {out_q['correct_answer'] or 'None'}", "Issue / Reason": inp_issue})
+
+                    if not texts_match(in_q['question'], out_q['question']):
+                        issues_count += 1
+                        report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": "1. Question Text", "Input (DOCX)": in_q['question'], "Output (XML)": out_q['question'], "Issue / Reason": diagnose_mismatch(in_q['question'], out_q['question'])})
+
+                    max_opts = max(len(in_q['options']), len(out_q['options']))
+                    for o_idx in range(max_opts):
+                        in_opt = in_q['options'][o_idx]['text'] if o_idx < len(in_q['options']) else ""
+                        out_opt = out_q['options'][o_idx]['text'] if o_idx < len(out_q['options']) else ""
+                        opt_label = in_q['options'][o_idx]['label'].upper() if o_idx < len(in_q['options']) else f"Opt {o_idx+1}"
+                        if not texts_match(in_opt, out_opt):
                             issues_count += 1
-                            report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": q_num, "XML Item ID": out_questions[idx]['item_id'], "Check Type": "Question Count", "Input (DOCX)": "MISSING", "Output (XML)": out_questions[idx]['question'], "Issue / Reason": "Extra question in XML"})
-                            continue
-                        if idx >= len(out_questions):
-                            issues_count += 1
-                            report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": q_num, "XML Item ID": "MISSING", "Check Type": "Question Count", "Input (DOCX)": in_questions[idx]['question'], "Output (XML)": "MISSING", "Issue / Reason": "Missing question in XML"})
-                            continue
+                            report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": f"2. Option ({opt_label})", "Input (DOCX)": in_opt, "Output (XML)": out_opt, "Issue / Reason": diagnose_mismatch(in_opt, out_opt)})
 
-                        in_q, out_q = in_questions[idx], out_questions[idx]
+                    in_ans, out_ans = in_q['correct_answer'] or "", out_q['correct_answer'] or ""
+                    if not out_ans:
+                        issues_count += 1
+                        report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": "3. Correct Answer", "Input (DOCX)": in_ans or "NOT DETECTED", "Output (XML)": "NO Set=1 FOUND", "Issue / Reason": "Correct answer tag missing in XML"})
+                    elif in_ans and not texts_match(in_ans, out_ans):
+                        issues_count += 1
+                        report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": "3. Correct Answer", "Input (DOCX)": in_ans, "Output (XML)": out_ans, "Issue / Reason": "Wrong Option Marked as Correct in XML"})
 
-                        for inp_issue in in_q.get('input_issues', []):
-                            issues_count += 1
-                            report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": "0. Input DOCX Discrepancy", "Input (DOCX)": f"Q: {in_q['question']} | Ans: {in_q['correct_answer'] or 'None'}", "Output (XML)": f"Ans in XML: {out_q['correct_answer'] or 'None'}", "Issue / Reason": inp_issue})
+                summary_rows.append({
+                    "Chapter": chap_key, "Zip File": z_name,
+                    "Total Questions (DOCX)": len(in_questions),
+                    "Total Questions (XML)": len(out_questions),
+                    "Total Issues Found": issues_count,
+                    "Status": "PASS" if issues_count == 0 else "FAIL"
+                })
 
-                        if not texts_match(in_q['question'], out_q['question']):
-                            issues_count += 1
-                            report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": "1. Question Text", "Input (DOCX)": in_q['question'], "Output (XML)": out_q['question'], "Issue / Reason": diagnose_mismatch(in_q['question'], out_q['question'])})
+            log_to_neon(current_user['full_name'], active_docx["name"], summary_rows)
+            excel_data = generate_excel_bytes(summary_rows, report_rows)
+            st.session_state.last_qc_result = {
+                "summary": summary_rows,
+                "report": report_rows,
+                "excel": excel_data,
+                "timestamp": datetime.now().strftime('%Y%m%d_%H%M')
+            }
 
-                        max_opts = max(len(in_q['options']), len(out_q['options']))
-                        for o_idx in range(max_opts):
-                            in_opt = in_q['options'][o_idx]['text'] if o_idx < len(in_q['options']) else ""
-                            out_opt = out_q['options'][o_idx]['text'] if o_idx < len(out_q['options']) else ""
-                            opt_label = in_q['options'][o_idx]['label'].upper() if o_idx < len(in_q['options']) else f"Opt {o_idx+1}"
-                            if not texts_match(in_opt, out_opt):
-                                issues_count += 1
-                                report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": f"2. Option ({opt_label})", "Input (DOCX)": in_opt, "Output (XML)": out_opt, "Issue / Reason": diagnose_mismatch(in_opt, out_opt)})
-
-                        in_ans, out_ans = in_q['correct_answer'] or "", out_q['correct_answer'] or ""
-                        if not out_ans:
-                            issues_count += 1
-                            report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": "3. Correct Answer", "Input (DOCX)": in_ans or "NOT DETECTED", "Output (XML)": "NO Set=1 FOUND", "Issue / Reason": "Correct answer tag missing in XML"})
-                        elif in_ans and not texts_match(in_ans, out_ans):
-                            issues_count += 1
-                            report_rows.append({"Chapter": chap_key, "Zip File": z_name, "Q.No": in_q['q_num'], "XML Item ID": out_q['item_id'], "Check Type": "3. Correct Answer", "Input (DOCX)": in_ans, "Output (XML)": out_ans, "Issue / Reason": "Wrong Option Marked as Correct in XML"})
-
-                    summary_rows.append({
-                        "Chapter": chap_key, "Zip File": z_name,
-                        "Total Questions (DOCX)": len(in_questions),
-                        "Total Questions (XML)": len(out_questions),
-                        "Total Issues Found": issues_count,
-                        "Status": "PASS" if issues_count == 0 else "FAIL"
-                    })
-
-                log_to_neon(current_user['full_name'], active_docx["name"], summary_rows)
-                excel_data = generate_excel_bytes(summary_rows, report_rows)
-                st.session_state.last_qc_result = {
-                    "summary": summary_rows,
-                    "report": report_rows,
-                    "excel": excel_data,
-                    "timestamp": datetime.now().strftime('%Y%m%d_%H%M')
-                }
-
-    # Display persisted QC results (stays visible even after page refresh/rerun)
+    # Display persisted QC results
     if st.session_state.last_qc_result is not None:
         res = st.session_state.last_qc_result
         summary_rows = res["summary"]
