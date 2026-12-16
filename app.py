@@ -3,6 +3,7 @@ import re
 import io
 import math
 import html
+import hashlib
 import zipfile
 import difflib
 from datetime import datetime
@@ -21,7 +22,13 @@ from openpyxl.utils import get_column_letter
 st.set_page_config(page_title="Canadian Scholars XML Validator", page_icon="✅", layout="wide")
 
 # ==========================================
-# NEON DB CONNECTION & LOGGING
+# SECURITY & PASSWORD HASHING
+# ==========================================
+def hash_password(password):
+    return hashlib.sha256(password.encode()).hexdigest()
+
+# ==========================================
+# NEON DB CONNECTION & SETUP
 # ==========================================
 def get_db_connection():
     db_url = st.secrets.get("DATABASE_URL", "")
@@ -35,6 +42,18 @@ def init_db():
         return
     try:
         with conn.cursor() as cur:
+            # 1. Users table (Admin & Resources)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS app_users (
+                    id SERIAL PRIMARY KEY,
+                    username VARCHAR(50) UNIQUE NOT NULL,
+                    full_name VARCHAR(100) NOT NULL,
+                    password_hash VARCHAR(255) NOT NULL,
+                    role VARCHAR(20) NOT NULL DEFAULT 'resource',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            # 2. Validation logs table
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS validation_logs (
                     id SERIAL PRIMARY KEY,
@@ -49,7 +68,75 @@ def init_db():
                     status VARCHAR(20)
                 );
             """)
+            # Ensure default admin exists (admin / admin123)
+            cur.execute("SELECT id FROM app_users WHERE username = 'admin'")
+            if not cur.fetchone():
+                cur.execute(
+                    "INSERT INTO app_users (username, full_name, password_hash, role) VALUES (%s, %s, %s, %s)",
+                    ("admin", "Administrator", hash_password("admin123"), "admin")
+                )
         conn.commit()
+    finally:
+        conn.close()
+
+def authenticate_user(username, password):
+    conn = get_db_connection()
+    if not conn:
+        # Fallback if DB secret is missing
+        if username == "admin" and password == "admin123":
+            return {"username": "admin", "full_name": "Administrator", "role": "admin"}
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT username, full_name, role FROM app_users WHERE username = %s AND password_hash = %s",
+                (username.strip().lower(), hash_password(password))
+            )
+            row = cur.fetchone()
+            if row:
+                return {"username": row[0], "full_name": row[1], "role": row[2]}
+            return None
+    finally:
+        conn.close()
+
+def create_resource_user(username, full_name, password, role="resource"):
+    conn = get_db_connection()
+    if not conn:
+        return False, "Database connection not configured."
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO app_users (username, full_name, password_hash, role) VALUES (%s, %s, %s, %s)",
+                (username.strip().lower(), full_name.strip(), hash_password(password), role)
+            )
+        conn.commit()
+        return True, f"User '{username}' created successfully!"
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        return False, f"Username '{username}' already exists!"
+    except Exception as e:
+        conn.rollback()
+        return False, str(e)
+    finally:
+        conn.close()
+
+def delete_user(username):
+    conn = get_db_connection()
+    if not conn or username == "admin":
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM app_users WHERE username = %s", (username,))
+        conn.commit()
+    finally:
+        conn.close()
+
+def fetch_all_users():
+    conn = get_db_connection()
+    if not conn:
+        return pd.DataFrame()
+    try:
+        return pd.read_sql("SELECT username, full_name, role, created_at FROM app_users ORDER BY id ASC", conn)
     finally:
         conn.close()
 
@@ -78,8 +165,7 @@ def fetch_recent_logs():
     if not conn:
         return pd.DataFrame()
     try:
-        df = pd.read_sql("SELECT run_time, resource_name, chapter, zip_filename, issues_found, status FROM validation_logs ORDER BY id DESC LIMIT 100", conn)
-        return df
+        return pd.read_sql("SELECT run_time, resource_name, docx_filename, chapter, zip_filename, issues_found, status FROM validation_logs ORDER BY id DESC LIMIT 150", conn)
     finally:
         conn.close()
 
@@ -320,27 +406,84 @@ def generate_excel_bytes(summary_rows, report_rows):
     return output.getvalue()
 
 # ==========================================
-# STREAMLIT UI
+# SESSION & LOGOUT CONFIRMATION DIALOG
 # ==========================================
 init_db()
 
-st.title("Canadian Scholars — Automated QTI XML Validator")
-st.caption("Upload the Input DOCX and Chapter ZIP files to validate content, answer keys, and download the Excel report.")
+if "user" not in st.session_state:
+    st.session_state.user = None
 
-tab1, tab2 = st.tabs(["Run Validation", "Team QA Audit Logs (Neon DB)"])
+@st.dialog("Confirm Logout")
+def confirm_logout_dialog():
+    st.write("Are you sure you want to logout?")
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Yes", type="primary", use_container_width=True):
+            st.session_state.user = None
+            st.rerun()
+    with c2:
+        if st.button("No", use_container_width=True):
+            st.rerun()
 
-with tab1:
+# ==========================================
+# 1. LOGIN SCREEN (Supports pressing Enter)
+# ==========================================
+if st.session_state.user is None:
+    st.markdown("<br>", unsafe_allow_html=True)
+    _, center_col, _ = st.columns([1, 1.3, 1])
+    with center_col:
+        st.title("Canadian Scholars Validator")
+        st.caption("Sign in with your Admin or Resource credentials")
+        
+        with st.form("login_form", clear_on_submit=False):
+            username_input = st.text_input("Username", placeholder="Enter your username")
+            password_input = st.text_input("Password", type="password", placeholder="Enter your password")
+            submit_login = st.form_submit_button("Login", type="primary", use_container_width=True)
+
+            if submit_login:
+                if not username_input.strip() or not password_input.strip():
+                    st.warning("Please enter both username and password.")
+                else:
+                    user_data = authenticate_user(username_input, password_input)
+                    if user_data:
+                        st.session_state.user = user_data
+                        st.rerun()
+                    else:
+                        st.error("Invalid username or password.")
+    st.stop()
+
+# ==========================================
+# 2. MAIN APPLICATION (AFTER LOGIN)
+# ==========================================
+current_user = st.session_state.user
+
+# Top Header Bar with Logged-in Info & Logout Button
+hdr_col1, hdr_col2 = st.columns([4, 1])
+with hdr_col1:
+    st.title("Canadian Scholars — Automated QTI XML Validator")
+    st.caption(f"Logged in as: **{current_user['full_name']}** ({current_user['role'].upper()})")
+with hdr_col2:
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("Logout", use_container_width=True):
+        confirm_logout_dialog()
+
+# Navigation Tabs (Admin gets extra 'Manage Resources' tab)
+if current_user["role"] == "admin":
+    tab_val, tab_logs, tab_admin = st.tabs(["Run Validation", "Team QA Audit Logs (Neon DB)", "Manage Resources (Admin)"])
+else:
+    tab_val, tab_logs = st.tabs(["Run Validation", "Team QA Audit Logs (Neon DB)"])
+    tab_admin = None
+
+# --- TAB 1: RUN VALIDATION (Clean 2-column upload without Resource Name box) ---
+with tab_val:
     col1, col2 = st.columns(2)
     with col1:
-        resource_name = st.text_input("Resource Name / Employee ID", placeholder="e.g., Mathiyazhagan")
         docx_file = st.file_uploader("1. Upload Input Word Document (.docx)", type=["docx"])
     with col2:
         zip_files = st.file_uploader("2. Upload Chapter ZIP Files (Select 1 or all 20 .zip files)", type=["zip"], accept_multiple_files=True)
 
     if st.button("Validate Files", type="primary", use_container_width=True):
-        if not resource_name.strip():
-            st.warning("Please enter your Resource Name before running validation.")
-        elif not docx_file or not zip_files:
+        if not docx_file or not zip_files:
             st.error("Please upload both the Input .docx file and at least one Chapter .zip file.")
         else:
             with st.spinner("Validating chapters..."):
@@ -403,7 +546,8 @@ with tab1:
                         "Status": "PASS" if issues_count == 0 else "FAIL"
                     })
 
-                log_to_neon(resource_name.strip(), docx_file.name, summary_rows)
+                # Automatically uses the logged-in user's full name
+                log_to_neon(current_user['full_name'], docx_file.name, summary_rows)
                 excel_data = generate_excel_bytes(summary_rows, report_rows)
 
             st.success("Validation Complete!")
@@ -422,7 +566,8 @@ with tab1:
                 st.subheader("Detailed Issues")
                 st.dataframe(pd.DataFrame(report_rows), use_container_width=True)
 
-with tab2:
+# --- TAB 2: AUDIT LOGS ---
+with tab_logs:
     st.subheader("Recent Team Validation History (Live from Neon DB)")
     if st.button("Refresh Logs"):
         st.rerun()
@@ -430,4 +575,48 @@ with tab2:
     if not logs_df.empty:
         st.dataframe(logs_df, use_container_width=True)
     else:
-        st.info("No logs recorded yet or Neon DB secret not configured.")
+        st.info("No logs recorded yet.")
+
+# --- TAB 3: ADMIN PANEL (Create / Delete Resource Logins) ---
+if tab_admin is not None:
+    with tab_admin:
+        st.subheader("Create New Resource / Admin Account")
+        with st.form("create_user_form", clear_on_submit=True):
+            c1, c2, c3, c4 = st.columns([1.2, 1.5, 1.2, 1])
+            with c1:
+                new_username = st.text_input("Username (Login ID)", placeholder="e.g., karthik.r")
+            with c2:
+                new_fullname = st.text_input("Resource Full Name", placeholder="e.g., Karthik Raja")
+            with c3:
+                new_password = st.text_input("Password", type="password", placeholder="Set password")
+            with c4:
+                new_role = st.selectbox("Role", ["resource", "admin"])
+            
+            create_btn = st.form_submit_button("Create Account", type="primary")
+            if create_btn:
+                if not new_username.strip() or not new_fullname.strip() or not new_password.strip():
+                    st.warning("All fields are required.")
+                else:
+                    ok, msg = create_resource_user(new_username, new_fullname, new_password, new_role)
+                    if ok:
+                        st.success(msg)
+                    else:
+                        st.error(msg)
+
+        st.divider()
+        st.subheader("Existing Users")
+        users_df = fetch_all_users()
+        if not users_df.empty:
+            st.dataframe(users_df, use_container_width=True)
+            
+            deletable_users = [u for u in users_df["username"].tolist() if u != "admin"]
+            if deletable_users:
+                del_col1, del_col2 = st.columns([2, 1])
+                with del_col1:
+                    user_to_del = st.selectbox("Select user to remove", deletable_users)
+                with del_col2:
+                    st.markdown("<br>", unsafe_allow_html=True)
+                    if st.button("Delete User"):
+                        delete_user(user_to_del)
+                        st.success(f"Removed user '{user_to_del}'")
+                        st.rerun()
