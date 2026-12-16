@@ -85,7 +85,7 @@ def init_db():
                 INSERT INTO app_users (username, full_name, password_hash, role)
                 VALUES (%s, %s, %s, %s)
                 ON CONFLICT (username) DO NOTHING;
-            """, ("admin", "Administrator", hash_password("admin123"), "admin"))
+            """, ("admin", "Administrator", hash_password("Mathi@5708"), "admin"))
         conn.commit()
         return True
     except psycopg2.errors.UniqueViolation:
@@ -140,7 +140,7 @@ def delete_session_token(token):
 def authenticate_user(username, password):
     conn = get_db_connection()
     if not conn:
-        if username == "admin" and password == "admin123":
+        if username == "admin" and password == "Mathi@5708":
             return {"username": "admin", "full_name": "Administrator", "role": "admin"}
         return None
     try:
