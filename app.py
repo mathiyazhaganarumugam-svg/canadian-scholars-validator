@@ -85,7 +85,7 @@ def init_db():
                 INSERT INTO app_users (username, full_name, password_hash, role)
                 VALUES (%s, %s, %s, %s)
                 ON CONFLICT (username) DO NOTHING;
-            """, ("admin", "Administrator", hash_password("Mathi@5708"), "admin"))
+            """, ("admin", "Administrator", hash_password("admin123"), "admin"))
         conn.commit()
         return True
     except psycopg2.errors.UniqueViolation:
@@ -140,7 +140,7 @@ def delete_session_token(token):
 def authenticate_user(username, password):
     conn = get_db_connection()
     if not conn:
-        if username == "admin" and password == "Mathi@5708":
+        if username == "admin" and password == "admin123":
             return {"username": "admin", "full_name": "Administrator", "role": "admin"}
         return None
     try:
@@ -248,6 +248,19 @@ def fetch_individual_runs():
                     "excel_data": bytes(r[8])
                 })
             return result
+    finally:
+        conn.close()
+
+def delete_qc_runs_by_ids(run_ids):
+    if not run_ids:
+        return
+    conn = get_db_connection()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM qc_run_reports WHERE id = ANY(%s)", (list(run_ids),))
+        conn.commit()
     finally:
         conn.close()
 
@@ -870,7 +883,6 @@ with tab_val:
                 "excel_filename": excel_fname
             }
 
-    # Display KPI Metrics + Excel Download Button ONLY
     if st.session_state.last_qc_result is not None:
         res = st.session_state.last_qc_result
         summary_rows = res["summary"]
@@ -896,51 +908,111 @@ with tab_val:
             type="primary"
         )
 
-# --- TAB 2: INDIVIDUAL RUN AUDIT LOGS (1 SEPARATE EXCEL PER RUN) ---
+# --- TAB 2: INDIVIDUAL RUN AUDIT LOGS (WITH ADMIN SELECT & DELETE) ---
 with tab_logs:
     st.subheader("Team QA Audit Logs (Individual Run Reports)")
     st.caption("Each QC validation run is logged separately below. Click Download to get that specific run's Excel report.")
 
+    is_admin = (current_user["role"] == "admin")
     runs_list = fetch_individual_runs()
+
     if runs_list:
         all_resources = ["All Resources"] + sorted(list({r["resource_name"] for r in runs_list}))
-        f_col1, _ = st.columns([1.5, 3.5])
+        f_col1, f_col2, _ = st.columns([1.6, 1.4, 3.0])
         with f_col1:
             selected_res = st.selectbox("Filter by Resource", all_resources)
 
         filtered_runs = runs_list if selected_res == "All Resources" else [r for r in runs_list if r["resource_name"] == selected_res]
 
-        h1, h2, h3, h4, h5, h6 = st.columns([1.4, 1.3, 2.2, 1.3, 0.9, 1.3])
-        h1.markdown("**Run Date & Time**")
-        h2.markdown("**Resource Name**")
-        h3.markdown("**Input DOCX File**")
-        h4.markdown("**Chapters**")
-        h5.markdown("**Status**")
-        h6.markdown("**Report**")
-        st.markdown("<hr style='margin:4px 0 10px 0; border-color:#CBD5E1;'>", unsafe_allow_html=True)
+        if is_admin:
+            with f_col2:
+                st.markdown('<div style="height: 28px;"></div>', unsafe_allow_html=True)
+                select_all = st.checkbox("Select All Visible Reports", key="select_all_runs")
 
-        for item in filtered_runs:
-            c1, c2, c3, c4, c5, c6 = st.columns([1.4, 1.3, 2.2, 1.3, 0.9, 1.3])
-            c1.write(item["run_time"])
-            c2.write(item["resource_name"])
-            c3.write(item["docx_filename"])
-            c4.write(item["chapters_checked"])
-            
-            if item["status"] == "PASS":
-                c5.markdown("<span style='background:#DCFCE7; color:#15803D; font-weight:700; padding:2px 8px; border-radius:6px; font-size:12px;'>PASS</span>", unsafe_allow_html=True)
-            else:
-                c5.markdown(f"<span style='background:#FEE2E2; color:#B91C1C; font-weight:700; padding:2px 8px; border-radius:6px; font-size:12px;'>FAIL ({item['total_issues']})</span>", unsafe_allow_html=True)
+            # Table Header with Selection Column for Admin
+            h_sel, h1, h2, h3, h4, h5, h6 = st.columns([0.5, 1.4, 1.3, 2.1, 1.3, 0.9, 1.1])
+            h_sel.markdown("**Select**")
+            h1.markdown("**Run Date & Time**")
+            h2.markdown("**Resource Name**")
+            h3.markdown("**Input DOCX File**")
+            h4.markdown("**Chapters**")
+            h5.markdown("**Status**")
+            h6.markdown("**Report**")
+            st.markdown("<hr style='margin:4px 0 10px 0; border-color:#CBD5E1;'>", unsafe_allow_html=True)
 
-            with c6:
-                st.download_button(
-                    label="📥 Excel",
-                    data=item["excel_data"],
-                    file_name=item["excel_filename"],
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key=f"dl_run_{item['id']}",
-                    type="primary"
-                )
-            st.markdown("<hr style='margin:6px 0; border-color:#F1F5F9;'>", unsafe_allow_html=True)
+            selected_ids = []
+            for item in filtered_runs:
+                c_sel, c1, c2, c3, c4, c5, c6 = st.columns([0.5, 1.4, 1.3, 2.1, 1.3, 0.9, 1.1])
+                with c_sel:
+                    is_checked = st.checkbox(
+                        "Select",
+                        value=select_all,
+                        key=f"chk_run_{item['id']}",
+                        label_visibility="collapsed"
+                    )
+                    if is_checked:
+                        selected_ids.append(item["id"])
+                c1.write(item["run_time"])
+                c2.write(item["resource_name"])
+                c3.write(item["docx_filename"])
+                c4.write(item["chapters_checked"])
+
+                if item["status"] == "PASS":
+                    c5.markdown("<span style='background:#DCFCE7; color:#15803D; font-weight:700; padding:2px 8px; border-radius:6px; font-size:12px;'>PASS</span>", unsafe_allow_html=True)
+                else:
+                    c5.markdown(f"<span style='background:#FEE2E2; color:#B91C1C; font-weight:700; padding:2px 8px; border-radius:6px; font-size:12px;'>FAIL ({item['total_issues']})</span>", unsafe_allow_html=True)
+
+                with c6:
+                    st.download_button(
+                        label="📥 Excel",
+                        data=item["excel_data"],
+                        file_name=item["excel_filename"],
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key=f"dl_run_{item['id']}",
+                        type="primary"
+                    )
+                st.markdown("<hr style='margin:6px 0; border-color:#F1F5F9;'>", unsafe_allow_html=True)
+
+            # Admin Delete Action Bar when 1 or more reports are selected
+            if selected_ids:
+                st.markdown("<br>", unsafe_allow_html=True)
+                if st.button(f"🗑️ Delete Selected Reports ({len(selected_ids)})", type="secondary"):
+                    delete_qc_runs_by_ids(selected_ids)
+                    st.success(f"Deleted {len(selected_ids)} selected report(s).")
+                    st.rerun()
+        else:
+            # Standard View for Non-Admin Resources (No delete checkboxes)
+            h1, h2, h3, h4, h5, h6 = st.columns([1.4, 1.3, 2.2, 1.3, 0.9, 1.3])
+            h1.markdown("**Run Date & Time**")
+            h2.markdown("**Resource Name**")
+            h3.markdown("**Input DOCX File**")
+            h4.markdown("**Chapters**")
+            h5.markdown("**Status**")
+            h6.markdown("**Report**")
+            st.markdown("<hr style='margin:4px 0 10px 0; border-color:#CBD5E1;'>", unsafe_allow_html=True)
+
+            for item in filtered_runs:
+                c1, c2, c3, c4, c5, c6 = st.columns([1.4, 1.3, 2.2, 1.3, 0.9, 1.3])
+                c1.write(item["run_time"])
+                c2.write(item["resource_name"])
+                c3.write(item["docx_filename"])
+                c4.write(item["chapters_checked"])
+
+                if item["status"] == "PASS":
+                    c5.markdown("<span style='background:#DCFCE7; color:#15803D; font-weight:700; padding:2px 8px; border-radius:6px; font-size:12px;'>PASS</span>", unsafe_allow_html=True)
+                else:
+                    c5.markdown(f"<span style='background:#FEE2E2; color:#B91C1C; font-weight:700; padding:2px 8px; border-radius:6px; font-size:12px;'>FAIL ({item['total_issues']})</span>", unsafe_allow_html=True)
+
+                with c6:
+                    st.download_button(
+                        label="📥 Excel",
+                        data=item["excel_data"],
+                        file_name=item["excel_filename"],
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key=f"dl_run_{item['id']}",
+                        type="primary"
+                    )
+                st.markdown("<hr style='margin:6px 0; border-color:#F1F5F9;'>", unsafe_allow_html=True)
     else:
         st.info("No QC runs recorded yet.")
 
