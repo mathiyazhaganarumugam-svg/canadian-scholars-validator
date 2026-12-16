@@ -19,7 +19,12 @@ from openpyxl.utils import get_column_letter
 # ==========================================
 # PAGE CONFIG
 # ==========================================
-st.set_page_config(page_title="Canadian Scholars XML Validator", page_icon="✅", layout="wide")
+st.set_page_config(
+    page_title="Canadian Scholars | QTI XML QC Suite",
+    page_icon="🛡️",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
 
 # ==========================================
 # SECURITY & PASSWORD HASHING
@@ -43,7 +48,6 @@ def init_db():
         return True
     try:
         with conn.cursor() as cur:
-            # 1. Users table (Admin & Resources)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS app_users (
                     id SERIAL PRIMARY KEY,
@@ -54,7 +58,6 @@ def init_db():
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
-            # 2. Validation logs table
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS validation_logs (
                     id SERIAL PRIMARY KEY,
@@ -69,7 +72,6 @@ def init_db():
                     status VARCHAR(20)
                 );
             """)
-            # Ensure default admin exists safely without race-condition errors
             cur.execute("""
                 INSERT INTO app_users (username, full_name, password_hash, role)
                 VALUES (%s, %s, %s, %s)
@@ -425,30 +427,77 @@ if "user" not in st.session_state:
 
 @st.dialog("Confirm Logout")
 def confirm_logout_dialog():
-    st.write("Are you sure you want to logout?")
+    st.write("Are you sure you want to logout from the QC Suite?")
     c1, c2 = st.columns(2)
     with c1:
-        if st.button("Yes", type="primary", use_container_width=True):
+        if st.button("Yes, Logout", type="primary", use_container_width=True):
             st.session_state.user = None
             st.rerun()
     with c2:
-        if st.button("No", use_container_width=True):
+        if st.button("No, Stay", use_container_width=True):
             st.rerun()
 
 # ==========================================
-# 1. LOGIN SCREEN (Supports pressing Enter)
+# 1. LOGIN SCREEN (FIT-TO-PAGE + RICH BG COLOR)
 # ==========================================
 if st.session_state.user is None:
-    st.markdown("<br>", unsafe_allow_html=True)
-    _, center_col, _ = st.columns([1, 1.3, 1])
+    st.markdown("""
+        <style>
+        /* Hide Streamlit default header/footer & fit strictly to viewport height */
+        header[data-testid="stHeader"], footer { visibility: hidden; height: 0px; }
+        .stApp {
+            background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 55%, #0F172A 100%);
+            height: 100vh;
+            overflow: hidden;
+        }
+        .block-container {
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        /* Style the login card form */
+        div[data-testid="stForm"] {
+            background-color: #FFFFFF;
+            padding: 2.2rem 2.4rem;
+            border-radius: 16px;
+            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+        }
+        /* Primary Login button styling */
+        div[data-testid="stFormSubmitButton"] button {
+            background: linear-gradient(90deg, #1D4ED8 0%, #1E40AF 100%);
+            color: #FFFFFF;
+            font-weight: 600;
+            border-radius: 8px;
+            height: 44px;
+            border: none;
+            margin-top: 8px;
+        }
+        div[data-testid="stFormSubmitButton"] button:hover {
+            background: linear-gradient(90deg, #2563EB 0%, #1D4ED8 100%);
+        }
+        </style>
+    """, unsafe_allow_html=True)
+
+    _, center_col, _ = st.columns([1.15, 1.2, 1.15])
     with center_col:
-        st.title("Canadian Scholars Validator")
-        st.caption("Sign in with your Admin or Resource credentials")
-        
         with st.form("login_form", clear_on_submit=False):
+            st.markdown("""
+                <div style="text-align: center; margin-bottom: 18px;">
+                    <div style="display:inline-block; background:#EFF6FF; color:#1D4ED8; font-weight:700; font-size:12px; padding:4px 12px; border-radius:20px; letter-spacing:0.8px; margin-bottom:8px;">
+                        CANADIAN SCHOLARS • QA SUITE
+                    </div>
+                    <h2 style="margin:0; color:#0F172A; font-size:24px; font-weight:700;">QTI XML Validator</h2>
+                    <p style="margin:4px 0 0 0; color:#64748B; font-size:13.5px;">Sign in to access automated quality control</p>
+                </div>
+            """, unsafe_allow_html=True)
+
             username_input = st.text_input("Username", placeholder="Enter your username")
             password_input = st.text_input("Password", type="password", placeholder="Enter your password")
-            submit_login = st.form_submit_button("Login", type="primary", use_container_width=True)
+            submit_login = st.form_submit_button("Sign In", use_container_width=True)
 
             if submit_login:
                 if not username_input.strip() or not password_input.strip():
@@ -463,25 +512,97 @@ if st.session_state.user is None:
     st.stop()
 
 # ==========================================
-# 2. MAIN APPLICATION (AFTER LOGIN)
+# 2. MAIN QC APPLICATION (AFTER LOGIN)
 # ==========================================
 current_user = st.session_state.user
 
-# Top Header Bar with Logged-in Info & Logout Button
-hdr_col1, hdr_col2 = st.columns([4, 1])
-with hdr_col1:
-    st.title("Canadian Scholars — Automated QTI XML Validator")
-    st.caption(f"Logged in as: **{current_user['full_name']}** ({current_user['role'].upper()})")
-with hdr_col2:
-    st.markdown("<br>", unsafe_allow_html=True)
-    if st.button("Logout", use_container_width=True):
-        confirm_logout_dialog()
+# Custom CSS for Professional QC Suite & Crimson Logout Button
+st.markdown("""
+    <style>
+    header[data-testid="stHeader"] { background: transparent; }
+    .stApp { background-color: #F8FAFC; }
+    .block-container { padding-top: 1.5rem !important; max-width: 1280px; }
+    
+    /* Top QC Header Banner */
+    .qc-banner {
+        background: linear-gradient(90deg, #0F172A 0%, #1E3A8A 100%);
+        padding: 18px 26px;
+        border-radius: 12px;
+        color: white;
+        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+        margin-bottom: 16px;
+    }
+    .qc-banner h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 700;
+        color: #FFFFFF;
+    }
+    .qc-banner p {
+        margin: 4px 0 0 0;
+        font-size: 13px;
+        color: #CBD5E1;
+    }
+    .role-badge {
+        background-color: #3B82F6;
+        color: #FFFFFF;
+        padding: 2px 10px;
+        border-radius: 12px;
+        font-size: 11px;
+        font-weight: 700;
+        margin-left: 8px;
+        letter-spacing: 0.5px;
+    }
 
-# Navigation Tabs (Admin gets extra 'Manage Resources' tab)
+    /* Styled Crimson Logout Button */
+    div.logout-btn-container button {
+        background-color: #DC2626 !important;
+        color: #FFFFFF !important;
+        border: none !important;
+        border-radius: 8px !important;
+        font-weight: 600 !important;
+        height: 44px !important;
+        box-shadow: 0 2px 6px rgba(220, 38, 38, 0.3) !important;
+        transition: all 0.2s ease !important;
+    }
+    div.logout-btn-container button:hover {
+        background-color: #B91C1C !important;
+        box-shadow: 0 4px 10px rgba(185, 28, 28, 0.4) !important;
+    }
+
+    /* KPI Summary Cards */
+    .kpi-card {
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 10px;
+        padding: 14px 18px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+    }
+    .kpi-label { font-size: 12px; color: #64748B; font-weight: 600; text-transform: uppercase; }
+    .kpi-val { font-size: 24px; font-weight: 700; color: #0F172A; margin-top: 4px; }
+    </style>
+""", unsafe_allow_html=True)
+
+# Top Banner + Colored Logout Button
+hdr_col1, hdr_col2 = st.columns([5, 1])
+with hdr_col1:
+    st.markdown(f"""
+        <div class="qc-banner">
+            <h1>🛡️ Canadian Scholars — Automated QTI XML QC Suite</h1>
+            <p>Active Operator: <strong>{current_user['full_name']}</strong> <span class="role-badge">{current_user['role'].upper()}</span></p>
+        </div>
+    """, unsafe_allow_html=True)
+with hdr_col2:
+    st.markdown('<div style="height: 16px;"></div><div class="logout-btn-container">', unsafe_allow_html=True)
+    if st.button("🚪 Logout", use_container_width=True):
+        confirm_logout_dialog()
+    st.markdown('</div>', unsafe_allow_html=True)
+
+# Navigation Tabs
 if current_user["role"] == "admin":
-    tab_val, tab_logs, tab_admin = st.tabs(["Run Validation", "Team QA Audit Logs (Neon DB)", "Manage Resources (Admin)"])
+    tab_val, tab_logs, tab_admin = st.tabs(["🔍 Run QC Validation", "📊 Team QA Audit Logs", "👥 Manage Resources (Admin)"])
 else:
-    tab_val, tab_logs = st.tabs(["Run Validation", "Team QA Audit Logs (Neon DB)"])
+    tab_val, tab_logs = st.tabs(["🔍 Run QC Validation", "📊 Team QA Audit Logs"])
     tab_admin = None
 
 # --- TAB 1: RUN VALIDATION ---
@@ -492,11 +613,11 @@ with tab_val:
     with col2:
         zip_files = st.file_uploader("2. Upload Chapter ZIP Files (Select 1 or all 20 .zip files)", type=["zip"], accept_multiple_files=True)
 
-    if st.button("Validate Files", type="primary", use_container_width=True):
+    if st.button("▶ Run Automated QC Check", type="primary", use_container_width=True):
         if not docx_file or not zip_files:
             st.error("Please upload both the Input .docx file and at least one Chapter .zip file.")
         else:
-            with st.spinner("Validating chapters..."):
+            with st.spinner("Executing QTI XML structural & content validation..."):
                 docx_data = parse_docx(docx_file.read())
                 report_rows, summary_rows = [], []
 
@@ -559,47 +680,59 @@ with tab_val:
                 log_to_neon(current_user['full_name'], docx_file.name, summary_rows)
                 excel_data = generate_excel_bytes(summary_rows, report_rows)
 
-            st.success("Validation Complete!")
+            # KPI Metrics Row
+            total_chaps = len(summary_rows)
+            passed_chaps = sum(1 for r in summary_rows if r["Status"] == "PASS")
+            total_q_xml = sum(r["Total Questions (XML)"] for r in summary_rows)
+            total_err = sum(r["Total Issues Found"] for r in summary_rows)
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.markdown(f'<div class="kpi-card"><div class="kpi-label">Chapters Validated</div><div class="kpi-val">{total_chaps}</div></div>', unsafe_allow_html=True)
+            k2.markdown(f'<div class="kpi-card"><div class="kpi-label">Questions Verified</div><div class="kpi-val">{total_q_xml}</div></div>', unsafe_allow_html=True)
+            k3.markdown(f'<div class="kpi-card"><div class="kpi-label">Chapters Passed</div><div class="kpi-val" style="color:#16A34A;">{passed_chaps} / {total_chaps}</div></div>', unsafe_allow_html=True)
+            k4.markdown(f'<div class="kpi-card"><div class="kpi-label">Discrepancies Found</div><div class="kpi-val" style="color:{"#16A34A" if total_err==0 else "#DC2626"};">{total_err}</div></div>', unsafe_allow_html=True)
+
+            st.markdown("<br>", unsafe_allow_html=True)
             st.download_button(
-                label="Download Formatted Excel Report (Validation_Report.xlsx)",
+                label="📥 Download Formatted QC Excel Report (Validation_Report.xlsx)",
                 data=excel_data,
-                file_name=f"Validation_Report_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                file_name=f"QC_Validation_Report_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 type="primary"
             )
 
-            st.subheader("Chapter Summary")
-            st.dataframe(pd.DataFrame(summary_rows), use_container_width=True)
+            st.subheader("Chapter QC Summary")
+            st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
             if report_rows:
-                st.subheader("Detailed Issues")
-                st.dataframe(pd.DataFrame(report_rows), use_container_width=True)
+                st.subheader("Detailed Discrepancy Log")
+                st.dataframe(pd.DataFrame(report_rows), use_container_width=True, hide_index=True)
 
 # --- TAB 2: AUDIT LOGS ---
 with tab_logs:
-    st.subheader("Recent Team Validation History (Live from Neon DB)")
-    if st.button("Refresh Logs"):
+    st.subheader("Team QA Audit Logs (Neon PostgreSQL)")
+    if st.button("🔄 Refresh Audit Logs"):
         st.rerun()
     logs_df = fetch_recent_logs()
     if not logs_df.empty:
-        st.dataframe(logs_df, use_container_width=True)
+        st.dataframe(logs_df, use_container_width=True, hide_index=True)
     else:
-        st.info("No logs recorded yet.")
+        st.info("No QC audit logs recorded yet.")
 
-# --- TAB 3: ADMIN PANEL (Create / Delete Resource Logins) ---
+# --- TAB 3: ADMIN PANEL ---
 if tab_admin is not None:
     with tab_admin:
-        st.subheader("Create New Resource / Admin Account")
+        st.subheader("Provision New Resource / Admin Credentials")
         with st.form("create_user_form", clear_on_submit=True):
             c1, c2, c3, c4 = st.columns([1.2, 1.5, 1.2, 1])
             with c1:
                 new_username = st.text_input("Username (Login ID)", placeholder="e.g., karthik.r")
             with c2:
-                new_fullname = st.text_input("Resource Full Name", placeholder="e.g., Karthik Raja")
+                new_fullname = st.text_input("Operator Full Name", placeholder="e.g., Karthik Raja")
             with c3:
                 new_password = st.text_input("Password", type="password", placeholder="Set password")
             with c4:
-                new_role = st.selectbox("Role", ["resource", "admin"])
+                new_role = st.selectbox("Access Role", ["resource", "admin"])
             
             create_btn = st.form_submit_button("Create Account", type="primary")
             if create_btn:
@@ -613,19 +746,19 @@ if tab_admin is not None:
                         st.error(msg)
 
         st.divider()
-        st.subheader("Existing Users")
+        st.subheader("Registered Team Accounts")
         users_df = fetch_all_users()
         if not users_df.empty:
-            st.dataframe(users_df, use_container_width=True)
+            st.dataframe(users_df, use_container_width=True, hide_index=True)
             
             deletable_users = [u for u in users_df["username"].tolist() if u != "admin"]
             if deletable_users:
                 del_col1, del_col2 = st.columns([2, 1])
                 with del_col1:
-                    user_to_del = st.selectbox("Select user to remove", deletable_users)
+                    user_to_del = st.selectbox("Select account to revoke access", deletable_users)
                 with del_col2:
                     st.markdown("<br>", unsafe_allow_html=True)
-                    if st.button("Delete User"):
+                    if st.button("Revoke / Delete User"):
                         delete_user(user_to_del)
                         st.success(f"Removed user '{user_to_del}'")
                         st.rerun()
