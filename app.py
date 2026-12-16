@@ -843,11 +843,10 @@ with tab_val:
                 "timestamp": datetime.now().strftime('%Y%m%d_%H%M')
             }
 
-    # Display persisted QC results
+    # Display KPI Metrics + Excel Download Button ONLY (No on-screen summary/detail tables)
     if st.session_state.last_qc_result is not None:
         res = st.session_state.last_qc_result
         summary_rows = res["summary"]
-        report_rows = res["report"]
 
         st.divider()
         total_chaps = len(summary_rows)
@@ -869,13 +868,6 @@ with tab_val:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary"
         )
-
-        st.subheader("Chapter QC Summary")
-        st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
-
-        if report_rows:
-            st.subheader("Detailed Discrepancy Log")
-            st.dataframe(pd.DataFrame(report_rows), use_container_width=True, hide_index=True)
 
 # --- TAB 2: AUDIT LOGS ---
 with tab_logs:
