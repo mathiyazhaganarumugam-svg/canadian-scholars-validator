@@ -668,18 +668,24 @@ st.markdown("""
         border-radius: 10px !important;
     }
 
-    /* Styled Crimson Logout Button */
-    div.logout-btn-container button {
-        background-color: #DC2626 !important;
+    /* Styled Dark Navy Blue Logout Button matching Header Banner */
+    button[kind="secondary"] {
+        background: linear-gradient(90deg, #0F172A 0%, #1E3A8A 100%) !important;
         color: #FFFFFF !important;
-        border: none !important;
-        border-radius: 8px !important;
+        border: 1px solid #3B82F6 !important;
+        border-radius: 10px !important;
         font-weight: 600 !important;
-        height: 44px !important;
-        box-shadow: 0 2px 6px rgba(220, 38, 38, 0.3) !important;
+        height: 46px !important;
+        box-shadow: 0 4px 10px rgba(15, 23, 42, 0.2) !important;
+        transition: all 0.2s ease !important;
     }
-    div.logout-btn-container button:hover {
-        background-color: #B91C1C !important;
+    button[kind="secondary"]:hover {
+        background: linear-gradient(90deg, #1E3A8A 0%, #2563EB 100%) !important;
+        border-color: #60A5FA !important;
+    }
+    button[kind="secondary"] p {
+        color: #FFFFFF !important;
+        font-weight: 600 !important;
     }
 
     /* Compact Run QC Button */
@@ -708,7 +714,7 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-# Top Banner + Colored Logout Button
+# Top Banner + Matching Dark Navy Logout Button
 hdr_col1, hdr_col2 = st.columns([5.2, 1])
 with hdr_col1:
     st.markdown(f"""
@@ -718,10 +724,9 @@ with hdr_col1:
         </div>
     """, unsafe_allow_html=True)
 with hdr_col2:
-    st.markdown('<div style="height: 16px;"></div><div class="logout-btn-container">', unsafe_allow_html=True)
-    if st.button("🚪 Logout", use_container_width=True):
+    st.markdown('<div style="height: 16px;"></div>', unsafe_allow_html=True)
+    if st.button("🚪 Logout", type="secondary", use_container_width=True):
         confirm_logout_dialog()
-    st.markdown('</div>', unsafe_allow_html=True)
 
 # Navigation Tabs
 if current_user["role"] == "admin":
@@ -756,10 +761,10 @@ with tab_val:
         with btn_col1:
             if has_both_files:
                 st.markdown('<div class="run-qc-btn">', unsafe_allow_html=True)
-                run_clicked = st.button("▶ Run Automated QC Check")
+                run_clicked = st.button("▶ Run Automated QC Check", type="primary")
                 st.markdown('</div>', unsafe_allow_html=True)
         with btn_col2:
-            if st.button("🗑️ Clear Files"):
+            if st.button("🗑️ Clear Files", type="secondary"):
                 st.session_state.saved_docx = None
                 st.session_state.saved_zips = []
                 st.session_state.last_qc_result = None
@@ -875,7 +880,7 @@ with tab_val:
 # --- TAB 2: AUDIT LOGS ---
 with tab_logs:
     st.subheader("Team QA Audit Logs (Neon PostgreSQL)")
-    if st.button("🔄 Refresh Audit Logs"):
+    if st.button("🔄 Refresh Audit Logs", type="primary"):
         st.rerun()
     logs_df = fetch_recent_logs()
     if not logs_df.empty:
@@ -922,7 +927,7 @@ if tab_admin is not None:
                     user_to_del = st.selectbox("Select account to revoke access", deletable_users)
                 with del_col2:
                     st.markdown("<br>", unsafe_allow_html=True)
-                    if st.button("Revoke / Delete User"):
+                    if st.button("Revoke / Delete User", type="secondary"):
                         delete_user(user_to_del)
                         st.success(f"Removed user '{user_to_del}'")
                         st.rerun()
