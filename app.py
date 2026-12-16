@@ -203,14 +203,16 @@ def log_to_neon(resource_name, docx_name, summary_rows):
     if not conn:
         return
     try:
+        # Use single timestamp per batch run so all chapters in 1 run group cleanly
+        batch_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with conn.cursor() as cur:
             for row in summary_rows:
                 cur.execute("""
                     INSERT INTO validation_logs 
-                    (resource_name, docx_filename, chapter, zip_filename, total_docx, total_xml, issues_found, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    (run_time, resource_name, docx_filename, chapter, zip_filename, total_docx, total_xml, issues_found, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
-                    resource_name, docx_name, row["Chapter"], row["Zip File"],
+                    batch_time, resource_name, docx_name, row["Chapter"], row["Zip File"],
                     row["Total Questions (DOCX)"], row["Total Questions (XML)"],
                     row["Total Issues Found"], row["Status"]
                 ))
@@ -218,13 +220,13 @@ def log_to_neon(resource_name, docx_name, summary_rows):
     finally:
         conn.close()
 
-def fetch_recent_logs():
+def fetch_all_audit_logs():
     conn = get_db_connection()
     if not conn:
         return pd.DataFrame()
     try:
         return pd.read_sql(
-            "SELECT run_time, resource_name, docx_filename, chapter, zip_filename, issues_found, status FROM validation_logs ORDER BY id DESC LIMIT 150",
+            "SELECT run_time, resource_name, docx_filename, chapter, zip_filename, total_docx, total_xml, issues_found, status FROM validation_logs ORDER BY id DESC",
             conn
         )
     finally:
@@ -410,6 +412,47 @@ def parse_chapter_zip(zip_bytes):
                 })
     return xml_questions
 
+def style_workbook_sheets(wb, col_widths_map, status_col_map):
+    header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    pass_fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
+    pass_font = Font(name="Calibri", size=10, bold=True, color="006100")
+    fail_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+    fail_font = Font(name="Calibri", size=10, bold=True, color="9C0006")
+    thin_side = Side(border_style="thin", color="D9D9D9")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    for sheet_name in wb.sheetnames:
+        ws = wb[sheet_name]
+        ws.freeze_panes = "A2"
+        widths = col_widths_map.get(sheet_name, {})
+        status_col = status_col_map.get(sheet_name, None)
+
+        for col_idx in range(1, ws.max_column + 1):
+            ws.column_dimensions[get_column_letter(col_idx)].width = widths.get(col_idx, 22)
+        ws.row_dimensions[1].height = 28
+        for col_idx in range(1, ws.max_column + 1):
+            c = ws.cell(row=1, column=col_idx)
+            c.fill, c.font, c.border = header_fill, header_font, cell_border
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        for row_idx in range(2, ws.max_row + 1):
+            max_lines = 1
+            for col_idx in range(1, ws.max_column + 1):
+                c = ws.cell(row=row_idx, column=col_idx)
+                val_str = str(c.value) if c.value is not None else ""
+                c.border = cell_border
+                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                if status_col and col_idx == status_col:
+                    if val_str == "PASS":
+                        c.fill, c.font = pass_fill, pass_font
+                    elif val_str == "FAIL":
+                        c.fill, c.font = fail_fill, fail_font
+                col_w = max(widths.get(col_idx, 22) - 3, 10)
+                lines = sum(max(1, math.ceil(len(line) / col_w)) for line in val_str.split("\n"))
+                max_lines = max(max_lines, lines)
+            ws.row_dimensions[row_idx].height = max(22, max_lines * 16 + 6)
+
 def generate_excel_bytes(summary_rows, report_rows):
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as writer:
@@ -421,54 +464,58 @@ def generate_excel_bytes(summary_rows, report_rows):
         else:
             pd.DataFrame([{"Message": "No issues found!"}]).to_excel(writer, sheet_name="Detailed Issues", index=False)
 
-        wb = writer.book
-        header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
-        header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-        pass_fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
-        pass_font = Font(name="Calibri", size=10, bold=True, color="006100")
-        fail_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-        fail_font = Font(name="Calibri", size=10, bold=True, color="9C0006")
-        thin_side = Side(border_style="thin", color="D9D9D9")
-        cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
-
         col_widths_map = {
             "Chapter Summary": {1: 15, 2: 22, 3: 24, 4: 24, 5: 20, 6: 14},
             "Detailed Issues": {1: 14, 2: 18, 3: 10, 4: 16, 5: 26, 6: 48, 7: 48, 8: 45}
         }
-
-        for sheet_name in wb.sheetnames:
-            ws = wb[sheet_name]
-            ws.freeze_panes = "A2"
-            widths = col_widths_map.get(sheet_name, {})
-            for col_idx in range(1, ws.max_column + 1):
-                ws.column_dimensions[get_column_letter(col_idx)].width = widths.get(col_idx, 25)
-            ws.row_dimensions[1].height = 28
-            for col_idx in range(1, ws.max_column + 1):
-                c = ws.cell(row=1, column=col_idx)
-                c.fill, c.font, c.border = header_fill, header_font, cell_border
-                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-            for row_idx in range(2, ws.max_row + 1):
-                max_lines = 1
-                for col_idx in range(1, ws.max_column + 1):
-                    c = ws.cell(row=row_idx, column=col_idx)
-                    val_str = str(c.value) if c.value is not None else ""
-                    c.border = cell_border
-                    c.alignment = Alignment(
-                        horizontal="center" if (sheet_name == "Chapter Summary" or col_idx in [1, 3, 4]) else "left",
-                        vertical="top",
-                        wrap_text=True
-                    )
-                    if sheet_name == "Chapter Summary" and col_idx == 6:
-                        if val_str == "PASS":
-                            c.fill, c.font = pass_fill, pass_font
-                        elif val_str == "FAIL":
-                            c.fill, c.font = fail_fill, fail_font
-                    col_w = max(widths.get(col_idx, 25) - 3, 10)
-                    lines = sum(max(1, math.ceil(len(line) / col_w)) for line in val_str.split("\n"))
-                    max_lines = max(max_lines, lines)
-                ws.row_dimensions[row_idx].height = max(22, max_lines * 16 + 6)
+        style_workbook_sheets(writer.book, col_widths_map, {"Chapter Summary": 6})
     return output.getvalue()
+
+def generate_audit_log_excel(logs_df):
+    """Generates a 2-sheet Excel report: Run Summary (1 row per run) + Chapter Breakdown"""
+    df = logs_df.copy()
+    df["run_time_str"] = df["run_time"].astype(str).str.slice(0, 19)
+
+    # Group by run session (run_time_str + resource_name + docx_filename)
+    grouped_rows = []
+    for (r_time, res_name, d_name), grp in df.groupby(["run_time_str", "resource_name", "docx_filename"], sort=False):
+        chaps = grp["chapter"].tolist()
+        chap_summary = f"{chaps[-1]} to {chaps[0]}" if len(chaps) > 1 else chaps[0]
+        total_chaps = len(grp)
+        passed_cnt = int((grp["status"] == "PASS").sum())
+        failed_cnt = int((grp["status"] == "FAIL").sum())
+        tot_issues = int(grp["issues_found"].sum())
+
+        grouped_rows.append({
+            "Run Date & Time": r_time,
+            "Resource Name": res_name,
+            "Input DOCX File": d_name,
+            "Chapters Validated": f"{total_chaps} ({chap_summary})",
+            "Passed Chapters": passed_cnt,
+            "Failed Chapters": failed_cnt,
+            "Total Issues Found": tot_issues,
+            "Overall Status": "PASS" if failed_cnt == 0 else "FAIL"
+        })
+
+    df_run_summary = pd.DataFrame(grouped_rows)
+
+    df_detail = df[["run_time_str", "resource_name", "docx_filename", "chapter", "zip_filename", "total_docx", "total_xml", "issues_found", "status"]].copy()
+    df_detail.columns = [
+        "Run Date & Time", "Resource Name", "Input DOCX File", "Chapter",
+        "ZIP File", "DOCX Questions", "XML Questions", "Issues Found", "Status"
+    ]
+
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        df_run_summary.to_excel(writer, sheet_name="Run Summary", index=False)
+        df_detail.to_excel(writer, sheet_name="Chapter Breakdown", index=False)
+
+        col_widths_map = {
+            "Run Summary": {1: 22, 2: 24, 3: 38, 4: 26, 5: 18, 6: 18, 7: 20, 8: 16},
+            "Chapter Breakdown": {1: 22, 2: 22, 3: 35, 4: 15, 5: 20, 6: 16, 7: 16, 8: 15, 9: 14}
+        }
+        style_workbook_sheets(writer.book, col_widths_map, {"Run Summary": 8, "Chapter Breakdown": 9})
+    return output.getvalue(), df_run_summary
 
 # ==========================================
 # SESSION PERSISTENCE & LOGOUT DIALOG
@@ -752,7 +799,6 @@ with tab_val:
         elif st.session_state.saved_zips:
             st.info(f"Loaded ZIPs: **{len(st.session_state.saved_zips)} file(s)** ({', '.join([z['name'] for z in st.session_state.saved_zips[:3]])}{'...' if len(st.session_state.saved_zips)>3 else ''})")
 
-    # Show "Run Automated QC Check" button ONLY after both input DOCX and output ZIPs are loaded
     run_clicked = False
     has_both_files = (st.session_state.saved_docx is not None) and (len(st.session_state.saved_zips) > 0)
 
@@ -843,7 +889,7 @@ with tab_val:
                 "timestamp": datetime.now().strftime('%Y%m%d_%H%M')
             }
 
-    # Display KPI Metrics + Excel Download Button ONLY (No on-screen summary/detail tables)
+    # Display KPI Metrics + Excel Download Button ONLY
     if st.session_state.last_qc_result is not None:
         res = st.session_state.last_qc_result
         summary_rows = res["summary"]
@@ -869,14 +915,36 @@ with tab_val:
             type="primary"
         )
 
-# --- TAB 2: AUDIT LOGS ---
+# --- TAB 2: AUDIT LOGS (EXCEL EXPORT ONLY - NO CLUTTERED CHAPTER ROWS) ---
 with tab_logs:
     st.subheader("Team QA Audit Logs (Neon PostgreSQL)")
-    if st.button("🔄 Refresh Audit Logs", type="primary"):
-        st.rerun()
-    logs_df = fetch_recent_logs()
+    st.caption("Download the consolidated Excel audit report showing when each resource validated which file.")
+
+    logs_df = fetch_all_audit_logs()
     if not logs_df.empty:
-        st.dataframe(logs_df, use_container_width=True, hide_index=True)
+        # Optional filter by Resource Name
+        all_resources = ["All Resources"] + sorted(logs_df["resource_name"].dropna().unique().tolist())
+        f_col1, f_col2 = st.columns([1.5, 2.5])
+        with f_col1:
+            selected_res = st.selectbox("Filter by Resource", all_resources)
+
+        filtered_df = logs_df if selected_res == "All Resources" else logs_df[logs_df["resource_name"] == selected_res]
+        audit_excel_bytes, run_summary_df = generate_audit_log_excel(filtered_df)
+
+        # Compact KPI summary of audit runs
+        a1, a2, a3 = st.columns(3)
+        a1.markdown(f'<div class="kpi-card"><div class="kpi-label">Total QC Runs Logged</div><div class="kpi-val">{len(run_summary_df)}</div></div>', unsafe_allow_html=True)
+        a2.markdown(f'<div class="kpi-card"><div class="kpi-label">Active Resources</div><div class="kpi-val">{filtered_df["resource_name"].nunique()}</div></div>', unsafe_allow_html=True)
+        a3.markdown(f'<div class="kpi-card"><div class="kpi-label">Total Chapters Checked</div><div class="kpi-val">{len(filtered_df)}</div></div>', unsafe_allow_html=True)
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.download_button(
+            label="📥 Download Team QA Audit Log (Excel)",
+            data=audit_excel_bytes,
+            file_name=f"Team_QA_Audit_Log_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary"
+        )
     else:
         st.info("No QC audit logs recorded yet.")
 
