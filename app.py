@@ -36,10 +36,11 @@ def get_db_connection():
         return None
     return psycopg2.connect(db_url)
 
+@st.cache_resource
 def init_db():
     conn = get_db_connection()
     if not conn:
-        return
+        return True
     try:
         with conn.cursor() as cur:
             # 1. Users table (Admin & Resources)
@@ -68,21 +69,23 @@ def init_db():
                     status VARCHAR(20)
                 );
             """)
-            # Ensure default admin exists (admin / admin123)
-            cur.execute("SELECT id FROM app_users WHERE username = 'admin'")
-            if not cur.fetchone():
-                cur.execute(
-                    "INSERT INTO app_users (username, full_name, password_hash, role) VALUES (%s, %s, %s, %s)",
-                    ("admin", "Administrator", hash_password("admin123"), "admin")
-                )
+            # Ensure default admin exists safely without race-condition errors
+            cur.execute("""
+                INSERT INTO app_users (username, full_name, password_hash, role)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (username) DO NOTHING;
+            """, ("admin", "Administrator", hash_password("admin123"), "admin"))
         conn.commit()
+        return True
+    except psycopg2.errors.UniqueViolation:
+        conn.rollback()
+        return True
     finally:
         conn.close()
 
 def authenticate_user(username, password):
     conn = get_db_connection()
     if not conn:
-        # Fallback if DB secret is missing
         if username == "admin" and password == "admin123":
             return {"username": "admin", "full_name": "Administrator", "role": "admin"}
         return None
@@ -165,7 +168,10 @@ def fetch_recent_logs():
     if not conn:
         return pd.DataFrame()
     try:
-        return pd.read_sql("SELECT run_time, resource_name, docx_filename, chapter, zip_filename, issues_found, status FROM validation_logs ORDER BY id DESC LIMIT 150", conn)
+        return pd.read_sql(
+            "SELECT run_time, resource_name, docx_filename, chapter, zip_filename, issues_found, status FROM validation_logs ORDER BY id DESC LIMIT 150",
+            conn
+        )
     finally:
         conn.close()
 
@@ -393,7 +399,11 @@ def generate_excel_bytes(summary_rows, report_rows):
                     c = ws.cell(row=row_idx, column=col_idx)
                     val_str = str(c.value) if c.value is not None else ""
                     c.border = cell_border
-                    c.alignment = Alignment(horizontal="center" if (sheet_name == "Chapter Summary" or col_idx in [1, 3, 4]) else "left", vertical="top", wrap_text=True)
+                    c.alignment = Alignment(
+                        horizontal="center" if (sheet_name == "Chapter Summary" or col_idx in [1, 3, 4]) else "left",
+                        vertical="top",
+                        wrap_text=True
+                    )
                     if sheet_name == "Chapter Summary" and col_idx == 6:
                         if val_str == "PASS":
                             c.fill, c.font = pass_fill, pass_font
@@ -474,7 +484,7 @@ else:
     tab_val, tab_logs = st.tabs(["Run Validation", "Team QA Audit Logs (Neon DB)"])
     tab_admin = None
 
-# --- TAB 1: RUN VALIDATION (Clean 2-column upload without Resource Name box) ---
+# --- TAB 1: RUN VALIDATION ---
 with tab_val:
     col1, col2 = st.columns(2)
     with col1:
@@ -546,7 +556,6 @@ with tab_val:
                         "Status": "PASS" if issues_count == 0 else "FAIL"
                     })
 
-                # Automatically uses the logged-in user's full name
                 log_to_neon(current_user['full_name'], docx_file.name, summary_rows)
                 excel_data = generate_excel_bytes(summary_rows, report_rows)
 
