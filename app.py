@@ -68,7 +68,6 @@ def init_db():
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
-            # Store each individual QC Run along with its exact Excel binary
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS qc_run_reports (
                     id SERIAL PRIMARY KEY,
@@ -511,6 +510,8 @@ if "saved_zips" not in st.session_state:
     st.session_state.saved_zips = []
 if "last_qc_result" not in st.session_state:
     st.session_state.last_qc_result = None
+if "uploader_key" not in st.session_state:
+    st.session_state.uploader_key = 0
 
 @st.dialog("Confirm Logout")
 def confirm_logout_dialog():
@@ -526,6 +527,7 @@ def confirm_logout_dialog():
             st.session_state.saved_docx = None
             st.session_state.saved_zips = []
             st.session_state.last_qc_result = None
+            st.session_state.uploader_key += 1
             st.rerun()
     with c2:
         if st.button("No, Stay", use_container_width=True):
@@ -690,7 +692,7 @@ st.markdown("""
         border-radius: 10px !important;
     }
 
-    /* Styled Dark Navy Blue Secondary Buttons (Logout / Clear) */
+    /* Styled Dark Navy Blue Secondary Buttons (Logout / Clear Files) */
     button[kind="secondary"] {
         background: linear-gradient(90deg, #0F172A 0%, #1E3A8A 100%) !important;
         color: #FFFFFF !important;
@@ -758,16 +760,17 @@ else:
 
 # --- TAB 1: RUN VALIDATION ---
 with tab_val:
+    ukey = st.session_state.uploader_key
     col1, col2 = st.columns(2)
     with col1:
-        docx_file = st.file_uploader("1. Upload Input Word Document (.docx)", type=["docx"])
+        docx_file = st.file_uploader("1. Upload Input Word Document (.docx)", type=["docx"], key=f"docx_up_{ukey}")
         if docx_file is not None:
             st.session_state.saved_docx = {"name": docx_file.name, "bytes": docx_file.getvalue()}
         elif st.session_state.saved_docx is not None:
             st.info(f"Loaded DOCX: **{st.session_state.saved_docx['name']}**")
 
     with col2:
-        zip_files = st.file_uploader("2. Upload Chapter ZIP Files (Select 1 or more .zip files)", type=["zip"], accept_multiple_files=True)
+        zip_files = st.file_uploader("2. Upload Chapter ZIP Files (Select 1 or more .zip files)", type=["zip"], accept_multiple_files=True, key=f"zip_up_{ukey}")
         if zip_files:
             st.session_state.saved_zips = [{"name": z.name, "bytes": z.getvalue()} for z in zip_files]
         elif st.session_state.saved_zips:
@@ -788,6 +791,7 @@ with tab_val:
                 st.session_state.saved_docx = None
                 st.session_state.saved_zips = []
                 st.session_state.last_qc_result = None
+                st.session_state.uploader_key += 1
                 st.rerun()
 
     if run_clicked:
@@ -858,7 +862,6 @@ with tab_val:
             excel_fname = f"QC_Validation_Report_{ts_now}.xlsx"
             excel_data = generate_excel_bytes(summary_rows, report_rows)
             
-            # Save this individual run's Excel file to Neon DB for Audit Logs
             save_qc_run_to_neon(current_user['full_name'], active_docx["name"], summary_rows, excel_fname, excel_data)
 
             st.session_state.last_qc_result = {
@@ -907,7 +910,6 @@ with tab_logs:
 
         filtered_runs = runs_list if selected_res == "All Resources" else [r for r in runs_list if r["resource_name"] == selected_res]
 
-        # Clean header row
         h1, h2, h3, h4, h5, h6 = st.columns([1.4, 1.3, 2.2, 1.3, 0.9, 1.3])
         h1.markdown("**Run Date & Time**")
         h2.markdown("**Resource Name**")
