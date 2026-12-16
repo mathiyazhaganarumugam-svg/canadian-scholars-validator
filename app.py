@@ -3,6 +3,7 @@ import re
 import io
 import math
 import html
+import uuid
 import hashlib
 import zipfile
 import difflib
@@ -59,6 +60,15 @@ def init_db():
                 );
             """)
             cur.execute("""
+                CREATE TABLE IF NOT EXISTS active_sessions (
+                    token VARCHAR(100) PRIMARY KEY,
+                    username VARCHAR(50) NOT NULL,
+                    full_name VARCHAR(100) NOT NULL,
+                    role VARCHAR(20) NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cur.execute("""
                 CREATE TABLE IF NOT EXISTS validation_logs (
                     id SERIAL PRIMARY KEY,
                     run_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -84,6 +94,49 @@ def init_db():
         return True
     finally:
         conn.close()
+
+def create_session_token(user_dict):
+    token = uuid.uuid4().hex
+    conn = get_db_connection()
+    if conn:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO active_sessions (token, username, full_name, role) VALUES (%s, %s, %s, %s)",
+                    (token, user_dict["username"], user_dict["full_name"], user_dict["role"])
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    return token
+
+def get_user_by_token(token):
+    if not token:
+        return None
+    conn = get_db_connection()
+    if not conn:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT username, full_name, role FROM active_sessions WHERE token = %s", (token,))
+            row = cur.fetchone()
+            if row:
+                return {"username": row[0], "full_name": row[1], "role": row[2]}
+        return None
+    finally:
+        conn.close()
+
+def delete_session_token(token):
+    if not token:
+        return
+    conn = get_db_connection()
+    if conn:
+        try:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM active_sessions WHERE token = %s", (token,))
+            conn.commit()
+        finally:
+            conn.close()
 
 def authenticate_user(username, password):
     conn = get_db_connection()
@@ -418,12 +471,26 @@ def generate_excel_bytes(summary_rows, report_rows):
     return output.getvalue()
 
 # ==========================================
-# SESSION & LOGOUT CONFIRMATION DIALOG
+# SESSION PERSISTENCE & LOGOUT DIALOG
 # ==========================================
 init_db()
 
 if "user" not in st.session_state:
     st.session_state.user = None
+
+# Restore login session on browser refresh via query param token
+if st.session_state.user is None and "session" in st.query_params:
+    restored_user = get_user_by_token(st.query_params["session"])
+    if restored_user:
+        st.session_state.user = restored_user
+
+# Persistent storage for uploaded files & last validation results across reruns
+if "saved_docx" not in st.session_state:
+    st.session_state.saved_docx = None  # {"name": str, "bytes": bytes}
+if "saved_zips" not in st.session_state:
+    st.session_state.saved_zips = []    # [{"name": str, "bytes": bytes}, ...]
+if "last_qc_result" not in st.session_state:
+    st.session_state.last_qc_result = None
 
 @st.dialog("Confirm Logout")
 def confirm_logout_dialog():
@@ -431,20 +498,28 @@ def confirm_logout_dialog():
     c1, c2 = st.columns(2)
     with c1:
         if st.button("Yes, Logout", type="primary", use_container_width=True):
+            tok = st.query_params.get("session", None)
+            delete_session_token(tok)
+            if "session" in st.query_params:
+                del st.query_params["session"]
             st.session_state.user = None
+            st.session_state.saved_docx = None
+            st.session_state.saved_zips = []
+            st.session_state.last_qc_result = None
             st.rerun()
     with c2:
         if st.button("No, Stay", use_container_width=True):
             st.rerun()
 
 # ==========================================
-# 1. LOGIN SCREEN (FIT-TO-PAGE + RICH BG COLOR)
+# 1. LOGIN SCREEN (FIT-TO-PAGE, NO 'PRESS ENTER' HINT)
 # ==========================================
 if st.session_state.user is None:
     st.markdown("""
         <style>
-        /* Hide Streamlit default header/footer & fit strictly to viewport height */
         header[data-testid="stHeader"], footer { visibility: hidden; height: 0px; }
+        /* Hide "Press Enter to submit form" text completely */
+        div[data-testid="InputInstructions"] { display: none !important; }
         .stApp {
             background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 55%, #0F172A 100%);
             height: 100vh;
@@ -458,7 +533,6 @@ if st.session_state.user is None:
             flex-direction: column;
             justify-content: center;
         }
-        /* Style the login card form */
         div[data-testid="stForm"] {
             background-color: #FFFFFF;
             padding: 2.2rem 2.4rem;
@@ -466,7 +540,10 @@ if st.session_state.user is None:
             box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
             border: 1px solid rgba(255, 255, 255, 0.15);
         }
-        /* Primary Login button styling */
+        div[data-testid="stForm"] label p {
+            color: #0F172A !important;
+            font-weight: 600 !important;
+        }
         div[data-testid="stFormSubmitButton"] button {
             background: linear-gradient(90deg, #1D4ED8 0%, #1E40AF 100%);
             color: #FFFFFF;
@@ -474,7 +551,7 @@ if st.session_state.user is None:
             border-radius: 8px;
             height: 44px;
             border: none;
-            margin-top: 8px;
+            margin-top: 10px;
         }
         div[data-testid="stFormSubmitButton"] button:hover {
             background: linear-gradient(90deg, #2563EB 0%, #1D4ED8 100%);
@@ -506,6 +583,8 @@ if st.session_state.user is None:
                     user_data = authenticate_user(username_input, password_input)
                     if user_data:
                         st.session_state.user = user_data
+                        tok = create_session_token(user_data)
+                        st.query_params["session"] = tok
                         st.rerun()
                     else:
                         st.error("Invalid username or password.")
@@ -516,12 +595,12 @@ if st.session_state.user is None:
 # ==========================================
 current_user = st.session_state.user
 
-# Custom CSS for Professional QC Suite & Crimson Logout Button
 st.markdown("""
     <style>
     header[data-testid="stHeader"] { background: transparent; }
-    .stApp { background-color: #F8FAFC; }
-    .block-container { padding-top: 1.5rem !important; max-width: 1280px; }
+    div[data-testid="InputInstructions"] { display: none !important; }
+    .stApp { background-color: #E2E8F0; }
+    .block-container { padding-top: 1.4rem !important; max-width: 1280px; }
     
     /* Top QC Header Banner */
     .qc-banner {
@@ -529,8 +608,8 @@ st.markdown("""
         padding: 18px 26px;
         border-radius: 12px;
         color: white;
-        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
-        margin-bottom: 16px;
+        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.15);
+        margin-bottom: 14px;
     }
     .qc-banner h1 {
         margin: 0;
@@ -554,6 +633,44 @@ st.markdown("""
         letter-spacing: 0.5px;
     }
 
+    /* High-contrast Tab Bar & Main Workspace Card */
+    div[data-baseweb="tab-list"] {
+        background-color: #1E293B;
+        padding: 6px 10px;
+        border-radius: 10px 10px 0 0;
+        gap: 8px;
+    }
+    div[data-baseweb="tab-list"] button p {
+        color: #E2E8F0 !important;
+        font-weight: 600 !important;
+        font-size: 14px !important;
+    }
+    div[data-baseweb="tab-list"] button[aria-selected="true"] {
+        background-color: #2563EB !important;
+        border-radius: 7px !important;
+    }
+    div[data-baseweb="tab-list"] button[aria-selected="true"] p {
+        color: #FFFFFF !important;
+    }
+    div[data-baseweb="tab-panel"] {
+        background-color: #FFFFFF;
+        padding: 22px 24px;
+        border-radius: 0 0 12px 12px;
+        border: 1px solid #CBD5E1;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+    }
+    /* Crisp dark labels for file uploaders */
+    section[data-testid="stFileUploader"] label p {
+        color: #0F172A !important;
+        font-weight: 700 !important;
+        font-size: 14.5px !important;
+    }
+    section[data-testid="stFileUploader"] section {
+        background-color: #F1F5F9 !important;
+        border: 1.5px dashed #64748B !important;
+        border-radius: 10px !important;
+    }
+
     /* Styled Crimson Logout Button */
     div.logout-btn-container button {
         background-color: #DC2626 !important;
@@ -563,28 +680,39 @@ st.markdown("""
         font-weight: 600 !important;
         height: 44px !important;
         box-shadow: 0 2px 6px rgba(220, 38, 38, 0.3) !important;
-        transition: all 0.2s ease !important;
     }
     div.logout-btn-container button:hover {
         background-color: #B91C1C !important;
-        box-shadow: 0 4px 10px rgba(185, 28, 28, 0.4) !important;
+    }
+
+    /* Compact Run QC Button */
+    div.run-qc-btn button {
+        background: linear-gradient(90deg, #1D4ED8 0%, #1E40AF 100%) !important;
+        color: #FFFFFF !important;
+        font-weight: 600 !important;
+        padding: 0.55rem 1.8rem !important;
+        border-radius: 8px !important;
+        border: none !important;
+        box-shadow: 0 3px 8px rgba(29, 78, 216, 0.25) !important;
+    }
+    div.run-qc-btn button:hover {
+        background: linear-gradient(90deg, #2563EB 0%, #1D4ED8 100%) !important;
     }
 
     /* KPI Summary Cards */
     .kpi-card {
-        background: #FFFFFF;
-        border: 1px solid #E2E8F0;
+        background: #F8FAFC;
+        border: 1px solid #CBD5E1;
         border-radius: 10px;
         padding: 14px 18px;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.04);
     }
-    .kpi-label { font-size: 12px; color: #64748B; font-weight: 600; text-transform: uppercase; }
+    .kpi-label { font-size: 12px; color: #475569; font-weight: 700; text-transform: uppercase; }
     .kpi-val { font-size: 24px; font-weight: 700; color: #0F172A; margin-top: 4px; }
     </style>
 """, unsafe_allow_html=True)
 
 # Top Banner + Colored Logout Button
-hdr_col1, hdr_col2 = st.columns([5, 1])
+hdr_col1, hdr_col2 = st.columns([5.2, 1])
 with hdr_col1:
     st.markdown(f"""
         <div class="qc-banner">
@@ -610,24 +738,49 @@ with tab_val:
     col1, col2 = st.columns(2)
     with col1:
         docx_file = st.file_uploader("1. Upload Input Word Document (.docx)", type=["docx"])
+        if docx_file is not None:
+            st.session_state.saved_docx = {"name": docx_file.name, "bytes": docx_file.getvalue()}
+        elif st.session_state.saved_docx is not None:
+            st.info(f"Loaded DOCX: **{st.session_state.saved_docx['name']}**")
+
     with col2:
         zip_files = st.file_uploader("2. Upload Chapter ZIP Files (Select 1 or all 20 .zip files)", type=["zip"], accept_multiple_files=True)
+        if zip_files:
+            st.session_state.saved_zips = [{"name": z.name, "bytes": z.getvalue()} for z in zip_files]
+        elif st.session_state.saved_zips:
+            st.info(f"Loaded ZIPs: **{len(st.session_state.saved_zips)} file(s)** ({', '.join([z['name'] for z in st.session_state.saved_zips[:3]])}{'...' if len(st.session_state.saved_zips)>3 else ''})")
 
-    if st.button("▶ Run Automated QC Check", type="primary", use_container_width=True):
-        if not docx_file or not zip_files:
+    btn_col1, btn_col2, _ = st.columns([1.4, 1.1, 3.5])
+    with btn_col1:
+        st.markdown('<div class="run-qc-btn">', unsafe_allow_html=True)
+        run_clicked = st.button("▶ Run Automated QC Check")
+        st.markdown('</div>', unsafe_allow_html=True)
+    with btn_col2:
+        if st.session_state.saved_docx or st.session_state.saved_zips:
+            if st.button("🗑️ Clear Files"):
+                st.session_state.saved_docx = None
+                st.session_state.saved_zips = []
+                st.session_state.last_qc_result = None
+                st.rerun()
+
+    if run_clicked:
+        active_docx = st.session_state.saved_docx
+        active_zips = st.session_state.saved_zips
+
+        if not active_docx or not active_zips:
             st.error("Please upload both the Input .docx file and at least one Chapter .zip file.")
         else:
             with st.spinner("Executing QTI XML structural & content validation..."):
-                docx_data = parse_docx(docx_file.read())
+                docx_data = parse_docx(active_docx["bytes"])
                 report_rows, summary_rows = [], []
 
-                for z_obj in sorted(zip_files, key=lambda x: x.name):
-                    z_name = z_obj.name
+                for z_item in sorted(active_zips, key=lambda x: x["name"]):
+                    z_name = z_item["name"]
                     chap_match = re.search(r'(\d+)', z_name)
                     chap_key = f"Chapter {int(chap_match.group(1))}" if chap_match else z_name
 
                     in_questions = docx_data.get(chap_key, [])
-                    out_questions = parse_chapter_zip(z_obj.read())
+                    out_questions = parse_chapter_zip(z_item["bytes"])
                     issues_count = 0
                     max_len = max(len(in_questions), len(out_questions))
 
@@ -677,36 +830,48 @@ with tab_val:
                         "Status": "PASS" if issues_count == 0 else "FAIL"
                     })
 
-                log_to_neon(current_user['full_name'], docx_file.name, summary_rows)
+                log_to_neon(current_user['full_name'], active_docx["name"], summary_rows)
                 excel_data = generate_excel_bytes(summary_rows, report_rows)
+                st.session_state.last_qc_result = {
+                    "summary": summary_rows,
+                    "report": report_rows,
+                    "excel": excel_data,
+                    "timestamp": datetime.now().strftime('%Y%m%d_%H%M')
+                }
 
-            # KPI Metrics Row
-            total_chaps = len(summary_rows)
-            passed_chaps = sum(1 for r in summary_rows if r["Status"] == "PASS")
-            total_q_xml = sum(r["Total Questions (XML)"] for r in summary_rows)
-            total_err = sum(r["Total Issues Found"] for r in summary_rows)
+    # Display persisted QC results (stays visible even after page refresh/rerun)
+    if st.session_state.last_qc_result is not None:
+        res = st.session_state.last_qc_result
+        summary_rows = res["summary"]
+        report_rows = res["report"]
 
-            k1, k2, k3, k4 = st.columns(4)
-            k1.markdown(f'<div class="kpi-card"><div class="kpi-label">Chapters Validated</div><div class="kpi-val">{total_chaps}</div></div>', unsafe_allow_html=True)
-            k2.markdown(f'<div class="kpi-card"><div class="kpi-label">Questions Verified</div><div class="kpi-val">{total_q_xml}</div></div>', unsafe_allow_html=True)
-            k3.markdown(f'<div class="kpi-card"><div class="kpi-label">Chapters Passed</div><div class="kpi-val" style="color:#16A34A;">{passed_chaps} / {total_chaps}</div></div>', unsafe_allow_html=True)
-            k4.markdown(f'<div class="kpi-card"><div class="kpi-label">Discrepancies Found</div><div class="kpi-val" style="color:{"#16A34A" if total_err==0 else "#DC2626"};">{total_err}</div></div>', unsafe_allow_html=True)
+        st.divider()
+        total_chaps = len(summary_rows)
+        passed_chaps = sum(1 for r in summary_rows if r["Status"] == "PASS")
+        total_q_xml = sum(r["Total Questions (XML)"] for r in summary_rows)
+        total_err = sum(r["Total Issues Found"] for r in summary_rows)
 
-            st.markdown("<br>", unsafe_allow_html=True)
-            st.download_button(
-                label="📥 Download Formatted QC Excel Report (Validation_Report.xlsx)",
-                data=excel_data,
-                file_name=f"QC_Validation_Report_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary"
-            )
+        k1, k2, k3, k4 = st.columns(4)
+        k1.markdown(f'<div class="kpi-card"><div class="kpi-label">Chapters Validated</div><div class="kpi-val">{total_chaps}</div></div>', unsafe_allow_html=True)
+        k2.markdown(f'<div class="kpi-card"><div class="kpi-label">Questions Verified</div><div class="kpi-val">{total_q_xml}</div></div>', unsafe_allow_html=True)
+        k3.markdown(f'<div class="kpi-card"><div class="kpi-label">Chapters Passed</div><div class="kpi-val" style="color:#16A34A;">{passed_chaps} / {total_chaps}</div></div>', unsafe_allow_html=True)
+        k4.markdown(f'<div class="kpi-card"><div class="kpi-label">Discrepancies Found</div><div class="kpi-val" style="color:{"#16A34A" if total_err==0 else "#DC2626"};">{total_err}</div></div>', unsafe_allow_html=True)
 
-            st.subheader("Chapter QC Summary")
-            st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.download_button(
+            label="📥 Download Formatted QC Excel Report",
+            data=res["excel"],
+            file_name=f"QC_Validation_Report_{res['timestamp']}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary"
+        )
 
-            if report_rows:
-                st.subheader("Detailed Discrepancy Log")
-                st.dataframe(pd.DataFrame(report_rows), use_container_width=True, hide_index=True)
+        st.subheader("Chapter QC Summary")
+        st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+
+        if report_rows:
+            st.subheader("Detailed Discrepancy Log")
+            st.dataframe(pd.DataFrame(report_rows), use_container_width=True, hide_index=True)
 
 # --- TAB 2: AUDIT LOGS ---
 with tab_logs:
